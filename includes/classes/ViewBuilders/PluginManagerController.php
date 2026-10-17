@@ -780,7 +780,12 @@ class PluginManagerController extends BaseController
             ['plugin_key' => $this->currentFieldValue('unique_key'), 'version' => $versions]
         );
 
-        zen_redirect(zen_href_link(FILENAME_PLUGIN_MANAGER, $this->pageLink()));
+        zen_redirect(
+            zen_href_link(
+                FILENAME_PLUGIN_MANAGER,
+                $this->pageLink() . '&' . $this->colKeyLink()
+            )
+        );
     }
 
     /**
