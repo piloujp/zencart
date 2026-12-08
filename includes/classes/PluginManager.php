@@ -143,6 +143,7 @@ class PluginManager
         $present_zc_version = 'v' . preg_replace('/[^0-9.]/', '', zen_get_zcversion());
 
         foreach ($results as $result) {
+            if (empty($result[0])) continue;
             $unique_key = $pluginsById[$result[0]['id']]['unique_key'];
             if ((int)$result[0]['encapsulated'] !== 1) continue; // Not encapsulated
             $localVersion = $this->getLatestLocalVersion($unique_key);
