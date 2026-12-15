@@ -4,7 +4,7 @@ declare(strict_types=1);
 /**
  * @copyright Copyright 2003-2026 Zen Cart Development Team
  * @license http://www.zen-cart.com/license/2_0.txt GNU Public License V2.0
- * @version $Id: lat9 2026 Mar 17 Modified in v2.2.1 $
+ * @version $Id: pilou2/pilouJP 2026 Oct 07 Modified in v3.0.0-dev $
  */
 
 namespace Zencart\ViewBuilders;
@@ -16,6 +16,7 @@ use Zencart\PluginSupport\PluginManifest;
 use Zencart\PluginSupport\PluginStatus;
 use Zencart\ResourceLoaders;
 use Zencart\Templates\TemplateSelect;
+use \ZipArchive;
 
 /**
  * @since ZC v1.5.8
@@ -36,6 +37,25 @@ class PluginManagerController extends BaseController
         $this->installerFactory = $installerFactory;
 
         $this->pluginManifest = new PluginManifest();
+    }
+
+    /**
+     * @since ZC v3.0.0
+     */
+    public function lastLocalVersion(): false|string
+    {
+        return $this->pluginManager->getLatestLocalVersion($this->currentFieldValue('unique_key'));
+    }
+
+    /**
+     * @since ZC v3.0.0
+     */
+    public function latestAvailable(): false|array
+    {
+        if (isset($this->pluginManager->getPluginsDownloadAvailable()[$this->currentFieldValue('unique_key')]['latest_plugin_version'])) {
+            return $this->pluginManager->getPluginsDownloadAvailable()[$this->currentFieldValue('unique_key')];
+        }
+        return false;
     }
 
     /**
@@ -84,10 +104,12 @@ class PluginManagerController extends BaseController
         $status = (int)$this->currentFieldValue('status');
 
         $this->setBoxHeader('<h4>' . zen_lookup_admin_menu_language_override('plugin_name', $unique_key, $this->currentFieldValue('name')) . '</h4>');
-        if ($status === PluginStatus::ENABLED) {
-            $this->setBoxContent('<br>' . sprintf(TEXT_VERSION_INSTALLED, $version) . '<br>');
+        if ($status === PluginStatus::ENABLED || $status === PluginStatus::DISABLED) { // check status for installed plugins, enabled or disabled
+            $this->setBoxContent('<br>' . sprintf(TEXT_VERSION_INSTALLED, $version));
+        } else {
+            $this->setBoxContent('<br>' . sprintf(TEXT_VERSION_ON_DISK, $this->pluginManager->getPluginsVersionsOnDisk($unique_key))); // List available versions on disk for plugins not installed
         }
-        $this->setBoxContent('<br>' . TEXT_INFO_DESCRIPTION . '<br>' . zen_lookup_admin_menu_language_override('plugin_description', $unique_key, $this->currentFieldValue('description')));
+        $this->setBoxContent(TEXT_INFO_DESCRIPTION . '<br>' . zen_lookup_admin_menu_language_override('plugin_description', $unique_key, $this->currentFieldValue('description')));
 
         if (!empty($this->currentFieldValue('author'))) {
             $this->setBoxContent(
@@ -104,9 +126,21 @@ class PluginManagerController extends BaseController
             );
         }
 
-        if ($available = $this->pluginManager->isNewDownloadAvailable($this->currentFieldValue('zc_contrib_id'), $version)) {
+        if ($this->latestAvailable()) {
+            if (isset($this->latestAvailable()['new_plugin_exists_for_this_zc_version'])) { // new plugin version available for download and compatible with this ZC version
+                $this->setBoxContent(
+                    sprintf(TEXT_NEW_PLUGIN_DOWNLOAD_AVAILABLE, $this->latestAvailable()['latest_plugin_version'], $this->latestAvailable()['link'])
+                );
+            } else { // new plugin version available for download but ZC version compatibility could not checked or is not listed as compatible
+                $this->setBoxContent(
+                    sprintf(TEXT_NEW_PLUGIN_DOWNLOAD_POSSIBLY_AVAILABLE, $this->latestAvailable()['latest_plugin_version'], $this->latestAvailable()['link'])
+                );
+            }
             $this->setBoxContent(
-                sprintf(TEXT_NEW_PLUGIN_DOWNLOAD_AVAILABLE, $available['latest_plugin_version'], $available['id'])
+                '<a href="' . zen_href_link(
+                    FILENAME_PLUGIN_MANAGER,
+                    $this->pageLink() . '&' . $this->colKeyLink() . '&action=download'
+                ) . '" class="btn btn-primary" role="button">' . TEXT_DOWNLOAD_AVAILABLE . '</a>'
             );
         } elseif (!empty($this->currentFieldValue('zc_contrib_id'))) {
             $this->setBoxContent(
@@ -376,6 +410,154 @@ class PluginManagerController extends BaseController
     }
 
     /**
+     * @since ZC v3.0.0
+     */
+    protected function processActionDownload(): void
+    {
+        if (!$this->latestAvailable()) {
+            zen_redirect(
+                zen_href_link(
+                    FILENAME_PLUGIN_MANAGER,
+                    $this->pageLink() . '&' . $this->colKeyLink()
+                )
+            );
+        }
+        $this->setBoxHeader('<h4>' . zen_lookup_admin_menu_language_override('plugin_name', $this->currentFieldValue('unique_key'), $this->currentFieldValue('name')) . '</h4>');
+        $this->setBoxForm(zen_draw_form('plugindownload', FILENAME_PLUGIN_MANAGER, $this->pageLink() . '&' . $this->colKeyLink() . '&action=doDownload', 'post', 'class="form-horizontal"'));
+        $this->setBoxContent(sprintf(TEXT_NEW_PLUGIN_DOWNLOAD_AVAILABLE, $this->latestAvailable()['latest_plugin_version'], $this->latestAvailable()['link']));
+
+        $this->setBoxContent(
+            '<br><button type="submit" class="btn btn-primary">'
+            . TEXT_DOWNLOAD . '</button> <a href="' . zen_href_link(
+                FILENAME_PLUGIN_MANAGER,
+                $this->pageLink() . '&' . $this->colKeyLink()
+            ) . '" class="btn btn-default" role="button">' . IMAGE_CANCEL . '</a>'
+        );
+    }
+
+    /**
+     * @since ZC v3.0.0
+     */
+    protected function processActionDoDownload(): void
+    {
+        if ($this->latestAvailable() === false) {
+            $this->messageStack->add_session('NO VERSION', 'error');
+            zen_redirect(zen_href_link(FILENAME_PLUGIN_MANAGER, $this->pageLink() . '&' . $this->colKeyLink()));
+        }
+        $version = $this->latestAvailable()['latest_plugin_version'];
+
+        $remoteZipFolder  = basename($this->latestAvailable()['link']); // Extract plugin base name used as folder name on ZC server
+        $localZipFile  = DIR_FS_DOWNLOAD . $this->currentFieldValue('unique_key') . '.zip'; // Where to save the temporary ZIP
+        $targetFolder  = '/' . $version . '/'; // The folder to be extracted, INSIDE the ZIP
+        $extractToDir  = DIR_FS_CATALOG . 'zc_plugins/' . $this->currentFieldValue('unique_key') . '/';   // Folder where the extracted files are to be saved
+
+        $versionServer = new \VersionServer();
+        $response = $versionServer->getPluginFile($remoteZipFolder);
+
+        if ($response === false) {
+            $this->messageStack->add_session(TEXT_ZIP_CURL_ERROR, 'error');
+            zen_redirect(
+                zen_href_link(
+                    FILENAME_PLUGIN_MANAGER,
+                    $this->pageLink() . '&' . $this->colKeyLink()
+                )
+            );
+        } elseif (isset(json_decode($response)['error'])) {
+            $this->messageStack->add_session(json_decode($response)['error'], 'error');
+            zen_redirect(
+                zen_href_link(
+                    FILENAME_PLUGIN_MANAGER,
+                    $this->pageLink() . '&' . $this->colKeyLink()
+                )
+            );
+        }
+        if (file_put_contents($localZipFile, $response) !== false) {
+            $zip = new ZipArchive();
+            if ($zip->open($localZipFile) === TRUE) {
+                // Loop through every file inside the archive
+                for ($i = 0; $i < $zip->numFiles; $i++) {
+                    $filename = $zip->getNameIndex($i);
+
+                    // Check if the file path inside the ZIP contains the target folder, skip if not
+                    if (strpos($filename, $targetFolder) < 0) {
+                        continue;
+                    }
+
+                    // Keep only the partial path
+                    $zipPath = explode('/', $filename, 4); // plugins zip structure generally like "zc_plugins/PluginUniqueKey/Version/files&subfolders"
+                    if (!empty($zipPath[3])) {
+                        if (str_starts_with($zipPath[3], $version)) {
+                            $partialPath = $zipPath[3];
+                        } else { // Some zip structures start directly with zc_plugins folder content like this: "PluginUniqueKey/Version/files&subfolders"
+                            $partialPath = $zipPath[2] . '/' . $zipPath[3];
+                        }
+                    }
+                    if (empty($partialPath) || substr($partialPath, -1) === '/') {
+                        continue;
+                    }
+
+                    $fullOutputPath = $extractToDir . $partialPath;
+                    $directoryPath = dirname($fullOutputPath);
+                    if (!is_dir($directoryPath)) {
+                        mkdir($directoryPath, 0777, true);
+                    }
+
+                    // Extract the file data stream
+                    $inputStream = $zip->getStream($filename);
+                    $outputStream = fopen($fullOutputPath, 'w');
+
+                    if ($inputStream && $outputStream) {
+                        stream_copy_to_stream($inputStream, $outputStream);
+                        fclose($inputStream);
+                        fclose($outputStream);
+                    }
+                }
+                $zip->close();
+            } else {
+                $errorNb = $zip->open($localZipFile);
+                $errorMessage = ($errorNb > 0 && $errorNb < 24) ? constant('TEXT_ZIP_ERROR_MESSAGE_' . (string)$errorNb) : TEXT_ZIP_DOWNLOAD_ERROR; // returns Zip library error message (nb from 1 to 23) or a generic error message
+                unlink($localZipFile);
+                $this->messageStack->add_session($errorMessage, 'error');
+                zen_redirect(
+                    zen_href_link(
+                        FILENAME_PLUGIN_MANAGER,
+                        $this->pageLink() . '&' . $this->colKeyLink()
+                    )
+                );
+            }
+        } else {
+            $this->messageStack->add_session(TEXT_ZIP_TEMP_ERROR, 'error'); // was not able to create the temporary zip file from download
+            zen_redirect(
+                zen_href_link(
+                    FILENAME_PLUGIN_MANAGER,
+                    $this->pageLink() . '&' . $this->colKeyLink()
+                )
+            );
+        }
+
+        if (file_exists($localZipFile)) {
+            unlink($localZipFile);
+        }
+
+        if (empty($this->currentFieldValue('version'))) { // For plugins not installed
+            $oldversion = '';
+            $getPara = '';
+        } else {
+            $oldversion = $this->currentFieldValue('version');
+            $getPara = '&action=upgrade';
+        }
+        $this->notify('NOTIFY_PLUGINMANAGER_DO_DOWNLOAD', ['plugin_key' => $this->currentFieldValue('unique_key'), 'version' => $version, 'old_version' => $oldversion]);
+
+        $this->messageStack->add_session(sprintf(TEXT_DOWNLOAD_SUCCESS, $version), 'success');
+        zen_redirect(
+            zen_href_link(
+                FILENAME_PLUGIN_MANAGER,
+                $this->pageLink() . '&' . $this->colKeyLink() . $getPara
+            )
+        );
+    }
+
+    /**
      * @since ZC v1.5.8
      */
     protected function processActionUpgrade(): void
@@ -598,7 +780,7 @@ class PluginManagerController extends BaseController
             ['plugin_key' => $this->currentFieldValue('unique_key'), 'version' => $versions]
         );
 
-        zen_redirect(zen_href_link(FILENAME_PLUGIN_MANAGER, $this->pageLink()));
+        zen_redirect(zen_href_link(FILENAME_PLUGIN_MANAGER, $this->pageLink() . '&' . $this->colKeyLink()));
     }
 
     /**

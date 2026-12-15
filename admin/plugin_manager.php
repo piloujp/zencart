@@ -65,11 +65,23 @@ $tableDefinition = [
                     string $colName,
                     array $_columnInfo
                 ) use ($pluginManager): string {
+                    $newPluginAvailable = $pluginManager->getPluginsDownloadAvailable();
+                    if ($newPluginAvailable !== false && isset($newPluginAvailable[(string)$tableRow['unique_key']]['latest_plugin_version'])) { // use 'new_plugin_exists_for_this_zc_version' instead of 'latest_plugin_version' for strict ZC version compatibility check
+                        return zen_icon('status-download', TEXT_DOWNLOAD_AVAILABLE);
+                    }
+
                     if ($pluginManager->isUpgradeAvailable(
                         (string)$tableRow['unique_key'],
                         (string)$tableRow['version']
                     )) {
                         return zen_icon('status-upgrade', TEXT_UPGRADE_AVAILABLE);
+                    }
+
+                    if ($pluginManager->hasPluginVersionsToClean(
+                        (string)$tableRow['unique_key'],
+                        (string)$tableRow['version']
+                    )) {
+                        return zen_icon('status-clean', TEXT_CLEANUP);
                     }
 
                     return match ($tableRow[$colName]) {
